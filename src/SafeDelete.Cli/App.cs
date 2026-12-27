@@ -4,7 +4,7 @@ using SafeDelete.Core;
 namespace SafeDelete.Cli;
 
 /// <summary>
-/// Lógica de la terminal. Recibe la cadena de conexión y dónde escribir,
+/// Lógica de la terminal. Recibe los argumentos, la cadena de conexión y dónde escribir,
 /// en lugar de leerlos directamente, para poder probarla sin una consola real.
 /// </summary>
 public static class App
@@ -14,8 +14,22 @@ public static class App
     public const int ExitOk = 0;
     public const int ExitError = 1;
 
-    public static async Task<int> RunAsync(string? connectionString, TextWriter output, TextWriter error)
+    public static async Task<int> RunAsync(string[] args, string? connectionString, TextWriter output, TextWriter error)
     {
+        if (args.Length != 1)
+        {
+            error.WriteLine("Uso: safedelete \"DELETE FROM Tabla WHERE ...\"");
+            return ExitError;
+        }
+
+        // 1. Validar la entrada antes de conectarse a nada.
+        var validation = DeleteValidator.Validate(args[0]);
+        if (!validation.IsValid)
+        {
+            error.WriteLine($"Instrucción rechazada: {validation.Error}");
+            return ExitError;
+        }
+
         if (string.IsNullOrWhiteSpace(connectionString))
         {
             error.WriteLine($"Error: falta la variable de entorno {ConnectionVariable} con la cadena de conexión.");
@@ -24,19 +38,25 @@ public static class App
 
         try
         {
+            // 2. Comprobar que la tabla existe en la base (solo lectura).
             var database = new SqlConnectionStringBuilder(connectionString).InitialCatalog;
             var tables = await DatabaseReader.ListTablesAsync(connectionString);
+            // SQL Server normalmente no distingue mayúsculas en los nombres: "medicos" es la tabla Medicos.
+            var written = validation.Target!;
+            var target = tables.FirstOrDefault(t =>
+                string.Equals(t.Schema, written.Schema, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(t.Name, written.Name, StringComparison.OrdinalIgnoreCase));
+            if (target == null)
+            {
+                error.WriteLine($"Error: la tabla {written} no existe en la base {database}.");
+                return ExitError;
+            }
 
-            output.WriteLine($"Base: {database}");
-            output.WriteLine($"Tablas: {tables.Count}");
-            foreach (var table in tables)
-                output.WriteLine($"  {table}");
-
-            var foreignKeys = await DatabaseReader.ListForeignKeysAsync(connectionString);
-            output.WriteLine();
-            output.WriteLine($"Relaciones: {foreignKeys.Count}");
-            foreach (var foreignKey in foreignKeys)
-                output.WriteLine($"  {foreignKey}");
+            output.WriteLine($"Base:  {database}");
+            output.WriteLine($"Tabla: {target}");
+            if (!validation.HasWhere)
+                output.WriteLine($"ADVERTENCIA: el DELETE no tiene WHERE. Afectaría todas las filas de {target}.");
+            output.WriteLine("Instrucción válida.");
 
             return ExitOk;
         }
