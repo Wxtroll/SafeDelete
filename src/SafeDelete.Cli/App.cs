@@ -174,11 +174,13 @@ public static class App
         }
 
         var width = Math.Max(5, result.Counts.Max(c => c.Table.ToString().Length));
-        output.WriteLine($"{"Tabla".PadRight(width)}  {"Antes",10}  {"Después",10}  {"Borradas",10}");
+        output.WriteLine($"{"Tabla".PadRight(width)}  {"Antes",10}  {"Después",10}  {"Borradas",10}  {"Modificadas",11}");
         foreach (var count in result.Counts)
-            output.WriteLine($"{count.Table.ToString().PadRight(width)}  {count.Before,10}  {count.After,10}  {count.Deleted,10}");
+            output.WriteLine(
+                $"{count.Table.ToString().PadRight(width)}  {count.Before,10}  {count.After,10}  {count.Deleted,10}  {count.Modified,11}");
         output.WriteLine();
-        output.WriteLine($"Total de filas que se borrarían: {result.Counts.Sum(c => c.Deleted)}. Todo se deshizo con ROLLBACK.");
+        output.WriteLine($"Total: {result.Counts.Sum(c => c.Deleted)} filas borradas y {result.Counts.Sum(c => c.Modified)} modificadas (SET NULL).");
+        output.WriteLine("Todo se deshizo con ROLLBACK.");
         return ExitOk;
     }
 }
