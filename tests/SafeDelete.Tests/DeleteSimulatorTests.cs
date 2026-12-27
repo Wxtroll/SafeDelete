@@ -192,7 +192,7 @@ public class DeleteSimulatorTests
         var citas = output.Split('\n').Single(l => l.StartsWith("dbo.Citas"));
         // Antes 4, después 4, borradas 0, modificadas 2.
         Assert.Equal(["dbo.Citas", "4", "4", "0", "2"], citas.Split(' ', StringSplitOptions.RemoveEmptyEntries));
-        Assert.Contains("Total: 1 filas borradas y 2 modificadas", output);
+        Assert.Contains("Filas borradas: 1. Filas modificadas por SET NULL: 2.", output);
     }
 
     [SqlServerFact]
@@ -204,7 +204,7 @@ public class DeleteSimulatorTests
 
         Assert.Equal(App.ExitOk, exitCode);
         Assert.Empty(error);
-        Assert.Contains("Total: 2 filas borradas y 0 modificadas", output);
+        Assert.Contains("Filas borradas: 2. Filas modificadas por SET NULL: 0.", output);
         Assert.DoesNotContain("dbo.Citas", output);
         Assert.Equal(4, await source.CountAsync("Notas"));
     }

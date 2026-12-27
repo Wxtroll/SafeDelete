@@ -179,7 +179,7 @@ public static class App
             output.WriteLine(
                 $"{count.Table.ToString().PadRight(width)}  {count.Before,10}  {count.After,10}  {count.Deleted,10}  {count.Modified,11}");
         output.WriteLine();
-        output.WriteLine($"Total: {result.Counts.Sum(c => c.Deleted)} filas borradas y {result.Counts.Sum(c => c.Modified)} modificadas (SET NULL).");
+        output.WriteLine($"Filas borradas: {result.Counts.Sum(c => c.Deleted)}. Filas modificadas por SET NULL: {result.Counts.Sum(c => c.Modified)}.");
         output.WriteLine("Todo se deshizo con ROLLBACK.");
         return ExitOk;
     }
