@@ -207,4 +207,11 @@ SafeDelete/
 
 ## Qué hice yo
 
-<!-- Escribe aquí con tus palabras: qué partes hiciste, qué aprendiste y qué te costó. -->
+Hice este proyecto con ayuda de IA (Claude), y lo digo abiertamente.
+
+- Definí la idea, las reglas de seguridad y el plan por días.
+- Escribí la consulta SQL que lee las relaciones (`sys.foreign_keys` y `sys.foreign_key_columns`) y el recorrido de tablas dependientes que evita los ciclos (con una cola y un `HashSet`).
+- Revisé y aprobé cada diseño antes de que se escribiera el código, e hice cada commit.
+- Probé a mano la cancelación con Ctrl+C sobre una base grande. Esas pruebas encontraron dos errores: un mensaje falso de "permisos" y archivos que quedaban en el servidor si se cortaba el `RESTORE`. Los dos quedaron cubiertos después con pruebas automáticas.
+
+El resto del código lo escribió la IA, y lo estoy repasando parte por parte hasta poder explicarlo.
