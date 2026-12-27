@@ -3,8 +3,11 @@ using Microsoft.Data.SqlClient;
 
 namespace SafeDelete.Core;
 
-/// <summary>Filas de una tabla antes y después del DELETE simulado.</summary>
-public sealed record TableCount(TableInfo Table, long Before, long After)
+/// <summary>
+/// Filas de una tabla antes y después del DELETE simulado.
+/// Modified: filas que no se borran pero quedan con una columna en NULL (ON DELETE SET NULL).
+/// </summary>
+public sealed record TableCount(TableInfo Table, long Before, long After, long Modified = 0)
 {
     public long Deleted => Before - After;
 }
@@ -42,14 +45,20 @@ public static class DeleteSimulator
         // 1. Triggers: avisar de los que hay y abortar si alguno puede salir de la copia.
         warnings.AddRange(await CheckTriggersAsync(connection, affected, cancellationToken));
 
-        // SET NULL y SET DEFAULT no borran filas: cambian valores, y el conteo no lo refleja.
         var affectedSet = affected.ToHashSet();
-        foreach (var fk in foreignKeys.Where(fk => !fk.IsDisabled && affectedSet.Contains(fk.Parent) &&
-                                                   fk.OnDelete is DeleteAction.SetNull or DeleteAction.SetDefault))
-        {
-            var value = fk.OnDelete == DeleteAction.SetNull ? "NULL" : "su valor por defecto";
-            warnings.Add($"{fk.Child}.{fk.ChildColumn} puede quedar en {value} ({fk.Name}). El conteo no lo muestra.");
-        }
+        var active = foreignKeys.Where(fk => !fk.IsDisabled && affectedSet.Contains(fk.Parent))
+            // Una FK de varias columnas aparece una vez por columna: basta con la primera.
+            .GroupBy(fk => fk.Name).Select(g => g.First()).ToList();
+
+        // SET DEFAULT cambia valores y no hay una forma simple de contarlo: solo se avisa.
+        foreach (var fk in active.Where(fk => fk.OnDelete == DeleteAction.SetDefault))
+            warnings.Add($"{fk.Child}.{fk.ChildColumn} puede quedar en su valor por defecto ({fk.Name}). El conteo no lo muestra.");
+
+        // SET NULL: se cuentan las filas con la columna en NULL antes y después; la diferencia son las modificadas.
+        var setNull = active.Where(fk => fk.OnDelete == DeleteAction.SetNull).ToList();
+        var nullsBefore = new Dictionary<ForeignKeyInfo, long>();
+        foreach (var fk in setNull)
+            nullsBefore[fk] = await CountNullsAsync(connection, null, fk, cancellationToken);
 
         // 2. Filas antes.
         var before = new Dictionary<TableInfo, long>();
@@ -69,9 +78,18 @@ public static class DeleteSimulator
                 await command.ExecuteNonQueryAsync(cancellationToken);
             }
 
+            var modified = affected.ToDictionary(t => t, _ => 0L);
+            foreach (var fk in setNull)
+            {
+                var nullsAfter = await CountNullsAsync(connection, transaction, fk, cancellationToken);
+                // Si además se borraron filas que ya tenían NULL, la diferencia podría ser negativa.
+                modified[fk.Child] += Math.Max(0, nullsAfter - nullsBefore[fk]);
+            }
+
             var counts = new List<TableCount>();
             foreach (var table in affected)
-                counts.Add(new TableCount(table, before[table], await CountAsync(connection, transaction, table, cancellationToken)));
+                counts.Add(new TableCount(table, before[table],
+                    await CountAsync(connection, transaction, table, cancellationToken), modified[table]));
 
             return new SimulationResult(counts, null, warnings);
         }
@@ -166,6 +184,17 @@ public static class DeleteSimulator
         CancellationToken cancellationToken)
     {
         await using var command = new SqlCommand($"SELECT COUNT_BIG(*) FROM {Quote(table)};", connection, transaction)
+        {
+            CommandTimeout = LongTimeoutSeconds
+        };
+        return (long)(await command.ExecuteScalarAsync(cancellationToken))!;
+    }
+
+    private static async Task<long> CountNullsAsync(SqlConnection connection, SqlTransaction? transaction,
+        ForeignKeyInfo fk, CancellationToken cancellationToken)
+    {
+        await using var command = new SqlCommand(
+            $"SELECT COUNT_BIG(*) FROM {Quote(fk.Child)} WHERE {QuoteName(fk.ChildColumn)} IS NULL;", connection, transaction)
         {
             CommandTimeout = LongTimeoutSeconds
         };

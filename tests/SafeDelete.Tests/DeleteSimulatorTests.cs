@@ -173,4 +173,39 @@ public class DeleteSimulatorTests
                 cancellation.Cancel();
         }
     }
+
+    [SqlServerFact]
+    public async Task Set_null_cuenta_filas_modificadas_y_no_borradas()
+    {
+        // Citas.ConsultorioId pasa a NULL al borrar el consultorio. Una cita ya tenía NULL de antes.
+        await using var source = await TemporarySource.CreateAsync("""
+            CREATE TABLE Consultorios (ConsultorioId int PRIMARY KEY);
+            CREATE TABLE Citas (CitaId int PRIMARY KEY,
+                ConsultorioId int NULL CONSTRAINT FK_Citas_Consultorios REFERENCES Consultorios ON DELETE SET NULL);
+            INSERT Consultorios VALUES (1), (2);
+            INSERT Citas VALUES (10, 1), (11, 1), (12, 2), (13, NULL);
+            """);
+
+        var (exitCode, output, _) = await RunAsync(source, "DELETE FROM Consultorios WHERE ConsultorioId = 1");
+
+        Assert.Equal(App.ExitOk, exitCode);
+        var citas = output.Split('\n').Single(l => l.StartsWith("dbo.Citas"));
+        // Antes 4, después 4, borradas 0, modificadas 2.
+        Assert.Equal(["dbo.Citas", "4", "4", "0", "2"], citas.Split(' ', StringSplitOptions.RemoveEmptyEntries));
+        Assert.Contains("Total: 1 filas borradas y 2 modificadas", output);
+    }
+
+    [SqlServerFact]
+    public async Task Un_delete_sin_dependencias_solo_cuenta_su_tabla()
+    {
+        await using var source = await TemporarySource.CreateAsync(Schema);
+
+        var (exitCode, output, error) = await RunAsync(source, "DELETE FROM Notas WHERE CitaId = 10");
+
+        Assert.Equal(App.ExitOk, exitCode);
+        Assert.Empty(error);
+        Assert.Contains("Total: 2 filas borradas y 0 modificadas", output);
+        Assert.DoesNotContain("dbo.Citas", output);
+        Assert.Equal(4, await source.CountAsync("Notas"));
+    }
 }
