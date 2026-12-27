@@ -3,7 +3,8 @@ using Microsoft.SqlServer.TransactSql.ScriptDom;
 namespace SafeDelete.Core;
 
 /// <summary>Resultado de validar la instrucción que escribió el usuario.</summary>
-public sealed record DeleteValidation(bool IsValid, string? Error, TableInfo? Target, bool HasWhere)
+public sealed record DeleteValidation(bool IsValid, string? Error, TableInfo? Target, bool HasWhere, string? WhereText = null)
+// WhereText: la condición del WHERE sin la palabra WHERE, por ejemplo "MedicoId = 3".
 {
     public static DeleteValidation Rejected(string error) => new(false, error, null, false);
 }
@@ -53,7 +54,24 @@ public static class DeleteValidator
         var name = target.SchemaObject;
         var table = new TableInfo(name.SchemaIdentifier?.Value ?? "dbo", name.BaseIdentifier.Value);
 
-        return new DeleteValidation(true, null, table, HasWhere: specification.WhereClause != null);
+        var where = specification.WhereClause;
+        return new DeleteValidation(true, null, table, HasWhere: where != null, WhereText: where?.SearchCondition == null ? null : Text(where.SearchCondition));
+    }
+
+    /// <summary>
+    /// Revisa código T-SQL ajeno (por ejemplo, el de un trigger) y devuelve los motivos
+    /// por los que podría salir de la base. Vacía si no encontró ninguno.
+    /// </summary>
+    public static IReadOnlyList<string> FindExternalReferences(string sql)
+    {
+        var parser = new TSql160Parser(initialQuotedIdentifiers: true);
+        var fragment = parser.Parse(new StringReader(sql), out IList<ParseError> errors);
+        if (errors.Count > 0)
+            return [$"No se pudo analizar el código (línea {errors[0].Line}: {errors[0].Message})."];
+
+        var visitor = new ExternalReferenceVisitor();
+        fragment.Accept(visitor);
+        return visitor.Problems;
     }
 
     /// <summary>Junta los motivos por los que la instrucción podría leer o escribir fuera de la copia.</summary>
@@ -80,8 +98,18 @@ public static class DeleteValidator
         public override void Visit(OpenQueryTableReference node) => Problems.Add("No se permite OPENQUERY.");
         public override void Visit(AdHocTableReference node) => Problems.Add("No se permite OPENDATASOURCE.");
 
-        private static string Text(TSqlFragment node) =>
-            string.Concat(Enumerable.Range(node.FirstTokenIndex, node.LastTokenIndex - node.FirstTokenIndex + 1)
-                .Select(i => node.ScriptTokenStream[i].Text));
+        // SQL dinámico: el texto se arma al ejecutarse y no se puede revisar antes.
+        public override void Visit(ExecutableStringList node) => Problems.Add("Usa SQL dinámico (EXEC con texto).");
+        public override void Visit(ExecutableProcedureReference node)
+        {
+            var name = node.ProcedureReference?.ProcedureReference?.Name?.BaseIdentifier?.Value;
+            if (string.Equals(name, "sp_executesql", StringComparison.OrdinalIgnoreCase))
+                Problems.Add("Usa SQL dinámico (sp_executesql).");
+        }
+
     }
+
+    private static string Text(TSqlFragment node) =>
+        string.Concat(Enumerable.Range(node.FirstTokenIndex, node.LastTokenIndex - node.FirstTokenIndex + 1)
+            .Select(i => node.ScriptTokenStream[i].Text));
 }

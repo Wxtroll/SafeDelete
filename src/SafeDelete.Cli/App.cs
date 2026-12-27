@@ -13,6 +13,7 @@ public static class App
 
     public const int ExitOk = 0;
     public const int ExitError = 1;
+    public const int ExitBlocked = 2;
 
     public static async Task<int> RunAsync(string[] args, string? connectionString, TextWriter output, TextWriter error,
         CancellationToken cancellationToken = default)
@@ -62,11 +63,15 @@ public static class App
             // 3. Crear la copia. El finally garantiza que se borre aunque haya un error o se cancele.
             output.WriteLine("Creando copia de la base...");
             var copy = await DatabaseCopy.CreateAsync(connectionString, cancellationToken);
+            int exitCode;
             try
             {
-                await using var connection = await copy.OpenVerifiedConnectionAsync(cancellationToken);
-                output.WriteLine($"Copia:  {copy.Name} (verificada con DB_NAME)");
-                // Día 4: aquí se simulará el DELETE dentro de una transacción con ROLLBACK.
+                output.WriteLine($"Copia: {copy.Name}");
+
+                // 4. Simular el DELETE en la copia, con ROLLBACK.
+                var foreignKeys = await DatabaseReader.ListForeignKeysAsync(copy.ConnectionString, cancellationToken);
+                var result = await DeleteSimulator.RunAsync(copy, args[0], validation, target, foreignKeys, cancellationToken);
+                exitCode = Report(result, output);
             }
             finally
             {
@@ -78,7 +83,7 @@ public static class App
                         error.WriteLine($"ADVERTENCIA: {problem}");
             }
 
-            return ExitOk;
+            return exitCode;
         }
         catch (OperationCanceledException)
         {
@@ -98,8 +103,38 @@ public static class App
         }
         catch (SqlException ex)
         {
-            error.WriteLine($"Error al conectar con SQL Server: {ex.Message}");
+            error.WriteLine($"Error de SQL Server: {ex.Message}");
             return ExitError;
         }
+    }
+
+    private static int Report(SimulationResult result, TextWriter output)
+    {
+        output.WriteLine();
+        foreach (var warning in result.Warnings)
+            output.WriteLine($"AVISO: {warning}");
+        if (result.Warnings.Count > 0)
+            output.WriteLine();
+
+        if (result.Blocked is { } block)
+        {
+            output.WriteLine("BLOQUEADO: una relación impide el DELETE. No se borraría nada.");
+            if (block.ForeignKey is { } fk)
+                output.WriteLine($"Relación: {block.ConstraintName}  ({fk.Child}.{fk.ChildColumn} -> {fk.Parent}.{fk.ParentColumn}, {fk.OnDelete})");
+            else
+                output.WriteLine($"Relación: {block.ConstraintName}");
+            output.WriteLine(block.BlockingRows is { } rows
+                ? $"Filas que lo impiden: {rows} en {block.ForeignKey!.Child}"
+                : $"Detalle de SQL Server: {block.Message}");
+            return ExitBlocked;
+        }
+
+        var width = Math.Max(5, result.Counts.Max(c => c.Table.ToString().Length));
+        output.WriteLine($"{"Tabla".PadRight(width)}  {"Antes",10}  {"Después",10}  {"Borradas",10}");
+        foreach (var count in result.Counts)
+            output.WriteLine($"{count.Table.ToString().PadRight(width)}  {count.Before,10}  {count.After,10}  {count.Deleted,10}");
+        output.WriteLine();
+        output.WriteLine($"Total de filas que se borrarían: {result.Counts.Sum(c => c.Deleted)}. Todo se deshizo con ROLLBACK.");
+        return ExitOk;
     }
 }
