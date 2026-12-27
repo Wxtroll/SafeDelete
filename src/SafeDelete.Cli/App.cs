@@ -62,16 +62,30 @@ public static class App
 
             // 3. Crear la copia. El finally garantiza que se borre aunque haya un error o se cancele.
             output.WriteLine("Creando copia de la base...");
-            var copy = await DatabaseCopy.CreateAsync(connectionString, cancellationToken);
+            // Prepare no toca el servidor: así el finally limpia también si el BACKUP se corta a la mitad.
+            var copy = DatabaseCopy.Prepare(connectionString);
             int exitCode;
             try
             {
+                await copy.CopyAsync(cancellationToken);
                 output.WriteLine($"Copia: {copy.Name}");
 
                 // 4. Simular el DELETE en la copia, con ROLLBACK.
                 var foreignKeys = await DatabaseReader.ListForeignKeysAsync(copy.ConnectionString, cancellationToken);
                 var result = await DeleteSimulator.RunAsync(copy, args[0], validation, target, foreignKeys, cancellationToken);
                 exitCode = Report(result, output);
+            }
+            catch (Exception) when (cancellationToken.IsCancellationRequested)
+            {
+                // Al cancelar a mitad del BACKUP, SQL Server lo reporta como su propio error (3204).
+                error.WriteLine("Cancelado por el usuario.");
+                exitCode = ExitError;
+            }
+            catch (Exception ex) when (Describe(ex) is { } message)
+            {
+                // El error se escribe aquí, antes de limpiar, para que salga en orden.
+                error.WriteLine(message);
+                exitCode = ExitError;
             }
             finally
             {
@@ -85,27 +99,57 @@ public static class App
 
             return exitCode;
         }
-        catch (OperationCanceledException)
+        catch (Exception) when (cancellationToken.IsCancellationRequested)
         {
             error.WriteLine("Cancelado por el usuario.");
             return ExitError;
         }
-        catch (InvalidOperationException ex)
+        catch (Exception ex) when (Describe(ex) is { } message)
         {
-            error.WriteLine($"Error: {ex.Message}");
+            error.WriteLine(message);
             return ExitError;
         }
-        catch (ArgumentException ex)
-        {
-            // La cadena de conexión tiene un formato inválido.
-            error.WriteLine($"Error: la cadena de conexión no es válida. {ex.Message}");
-            return ExitError;
-        }
-        catch (SqlException ex)
-        {
-            error.WriteLine($"Error de SQL Server: {ex.Message}");
-            return ExitError;
-        }
+    }
+
+    // Errores de conexión: servidor apagado, puerto equivocado, nombre que no existe, tiempo agotado.
+    private static readonly HashSet<int> NetworkErrors = [-2, 2, 35, 40, 53, 10060, 10061, 11001];
+
+    // Errores de BACKUP/RESTORE: sin permiso, carpeta inaccesible o sin espacio.
+    private static readonly HashSet<int> BackupErrors = [262, 3201, 3202, 3257, 3634];
+
+    /// <summary>
+    /// Convierte los errores esperados en un mensaje claro en español.
+    /// Devuelve null si el error es inesperado, para que no se oculte.
+    /// </summary>
+    private static string? Describe(Exception ex) => ex switch
+    {
+        OperationCanceledException => "Cancelado por el usuario.",
+        InvalidOperationException => $"Error: {ex.Message}",
+        ArgumentException => $"Error: la cadena de conexión no es válida. {ex.Message}",
+        SqlException sql => DescribeSql(sql) + Environment.NewLine + $"  (SQL Server {sql.Number}: {sql.Message})",
+        _ => null,
+    };
+
+    private static string DescribeSql(SqlException ex)
+    {
+        var numbers = ex.Errors.Cast<SqlError>().Select(e => e.Number).ToHashSet();
+        string? Quoted() => System.Text.RegularExpressions.Regex.Match(ex.Message, "'([^']+)'") is { Success: true } m
+            ? m.Groups[1].Value : null;
+
+        // 4060 va antes que 18456: si la base no existe, SQL Server manda los dos errores juntos.
+        if (numbers.Contains(4060))
+            return "Error: la base indicada en la cadena de conexión no existe o no tienes acceso.";
+        if (numbers.Contains(18456))
+            return "Error: usuario o contraseña incorrectos.";
+        if (numbers.Overlaps(NetworkErrors))
+            return "Error: no se pudo conectar al servidor. ¿Está encendido? Revisa el servidor y el puerto de la cadena.";
+        if (numbers.Overlaps(BackupErrors))
+            return "Error: no se pudo crear la copia. Hace falta permiso para BACKUP y RESTORE, y espacio en la carpeta de respaldos.";
+        if (numbers.Contains(207))
+            return $"Error: la columna {Quoted()} no existe.";
+        if (numbers.Contains(208))
+            return $"Error: la tabla o vista {Quoted()} no existe.";
+        return "Error de SQL Server.";
     }
 
     private static int Report(SimulationResult result, TextWriter output)

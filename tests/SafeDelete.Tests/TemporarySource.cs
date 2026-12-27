@@ -81,6 +81,22 @@ internal sealed class TemporarySource : IAsyncDisposable
         return Convert.ToBoolean(await command.ExecuteScalarAsync());
     }
 
+    public async Task<List<string>> DatabaseFilesAsync(string database)
+    {
+        await using var connection = new SqlConnection(_master);
+        await connection.OpenAsync();
+        await using var command = new SqlCommand(
+            "SELECT physical_name FROM sys.master_files WHERE database_id = DB_ID(@name);", connection);
+        command.Parameters.AddWithValue("@name", database);
+        await using var reader = await command.ExecuteReaderAsync();
+        var files = new List<string>();
+        while (await reader.ReadAsync())
+            files.Add(reader.GetString(0));
+        return files;
+    }
+
+    public Task ExecuteOnMasterAsync(string sql) => ExecuteAsync(_master, sql);
+
     public async ValueTask DisposeAsync()
     {
         SqlConnection.ClearAllPools();

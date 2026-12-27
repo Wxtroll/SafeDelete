@@ -19,6 +19,7 @@ public sealed class DatabaseCopy : IAsyncDisposable
     private bool _restoreAttempted;
     private bool _disposed;
     private readonly List<string> _cleanupProblems = [];
+    private readonly List<string> _restoredFiles = [];
 
     public string SourceDatabase { get; }
     public string Name { get; }
@@ -36,7 +37,11 @@ public sealed class DatabaseCopy : IAsyncDisposable
         ConnectionString = copyConnectionString;
     }
 
-    public static async Task<DatabaseCopy> CreateAsync(string connectionString, CancellationToken cancellationToken = default)
+    /// <summary>
+    /// Prepara la copia (nombre y conexiones) sin tocar el servidor.
+    /// Quien la usa debe llamar a DisposeAsync aunque CopyAsync falle a la mitad.
+    /// </summary>
+    public static DatabaseCopy Prepare(string connectionString)
     {
         var builder = new SqlConnectionStringBuilder(connectionString);
         var source = builder.InitialCatalog;
@@ -49,16 +54,23 @@ public sealed class DatabaseCopy : IAsyncDisposable
         builder.InitialCatalog = "master";
         var master = builder.ConnectionString;
         builder.InitialCatalog = name;
-        var copy = new DatabaseCopy(source, name, master, builder.ConnectionString);
+        return new DatabaseCopy(source, name, master, builder.ConnectionString);
+    }
 
+    /// <summary>Hace el BACKUP y el RESTORE de la copia preparada.</summary>
+    public Task CopyAsync(CancellationToken cancellationToken = default) => BackupAndRestoreAsync(cancellationToken);
+
+    /// <summary>Prepara y crea la copia. Si falla a la mitad, limpia lo que alcanzó a crearse.</summary>
+    public static async Task<DatabaseCopy> CreateAsync(string connectionString, CancellationToken cancellationToken = default)
+    {
+        var copy = Prepare(connectionString);
         try
         {
-            await copy.BackupAndRestoreAsync(cancellationToken);
+            await copy.CopyAsync(cancellationToken);
             return copy;
         }
         catch
         {
-            // Si falla a la mitad, se limpia lo que alcanzó a crearse.
             await copy.DisposeAsync();
             throw;
         }
@@ -127,7 +139,9 @@ public sealed class DatabaseCopy : IAsyncDisposable
             var extension = type == "L" ? ".ldf" : i == 0 ? ".mdf" : ".ndf";
             moves.Add($"MOVE @logical{i} TO @physical{i}");
             parameters.Add(($"@logical{i}", logicalName));
-            parameters.Add(($"@physical{i}", Combine(folder, $"{Name}_{i}{extension}")));
+            var physical = Combine(folder, $"{Name}_{i}{extension}");
+            parameters.Add(($"@physical{i}", physical));
+            _restoredFiles.Add(physical);
         }
 
         _restoreAttempted = true;
@@ -149,7 +163,10 @@ public sealed class DatabaseCopy : IAsyncDisposable
             await connection.OpenAsync();
 
             if (_restoreAttempted)
+            {
                 await TryAsync("borrar la copia", () => DropCopyAsync(connection));
+                await TryAsync("borrar los archivos de la restauración", () => DeleteOrphanFilesAsync(connection));
+            }
             if (_backupAttempted)
                 await TryAsync("borrar el respaldo", () => ExecuteAsync(connection,
                     "EXEC master.sys.xp_delete_files @file;", CancellationToken.None, ("@file", BackupFile)));
@@ -182,6 +199,33 @@ public sealed class DatabaseCopy : IAsyncDisposable
             END
             """, CancellationToken.None, ("@name", Name));
     }
+
+    /// <summary>
+    /// Si el RESTORE se cancela a mitad, SQL Server puede dejar los .mdf/.ldf creados sin registrar la base.
+    /// DROP DATABASE no los borra porque la base no existe: hay que borrarlos uno por uno.
+    /// </summary>
+    private async Task DeleteOrphanFilesAsync(SqlConnection connection)
+    {
+        // Si la base sigue existiendo (el DROP falló), los archivos son suyos: no se tocan.
+        if (await ScalarAsync(connection, "SELECT CAST(DB_ID(@name) AS nvarchar(20));", CancellationToken.None, ("@name", Name)) != "")
+            return;
+
+        foreach (var file in _restoredFiles)
+        {
+            // Doble seguro: solo archivos con el nombre único de esta ejecución.
+            if (!file.Contains(Name, StringComparison.Ordinal))
+                throw new InvalidOperationException($"Archivo inesperado: {file}. No se borra.");
+
+            if (await FileExistsAsync(connection, file))
+                await ExecuteAsync(connection, "EXEC master.sys.xp_delete_files @file;", CancellationToken.None, ("@file", file));
+            if (await FileExistsAsync(connection, file))
+                _cleanupProblems.Add($"Quedó el archivo {file} en el servidor.");
+        }
+    }
+
+    private static async Task<bool> FileExistsAsync(SqlConnection connection, string path) =>
+        await ScalarAsync(connection, "SELECT CAST(file_exists AS nvarchar(1)) FROM sys.dm_os_file_exists(@file);",
+            CancellationToken.None, ("@file", path)) == "1";
 
     private async Task TryAsync(string what, Func<Task> action)
     {
