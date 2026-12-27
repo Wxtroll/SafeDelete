@@ -32,6 +32,12 @@ public static class App
             foreach (var table in tables)
                 output.WriteLine($"  {table}");
 
+            var foreignKeys = await DatabaseReader.ListForeignKeysAsync(connectionString);
+            output.WriteLine();
+            output.WriteLine($"Relaciones: {foreignKeys.Count}");
+            foreach (var foreignKey in foreignKeys)
+                output.WriteLine($"  {foreignKey}");
+
             return ExitOk;
         }
         catch (ArgumentException ex)
