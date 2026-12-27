@@ -36,4 +36,24 @@ public class DatabaseCopyTests
         Assert.Equal(copy.Name, await command.ExecuteScalarAsync());
         Assert.NotEqual(source.Name, copy.Name);
     }
+
+    [SqlServerFact]
+    public async Task Borra_los_archivos_que_deja_un_restore_cancelado()
+    {
+        await using var source = await TemporarySource.CreateAsync();
+        var copy = await DatabaseCopy.CreateAsync(source.ConnectionString);
+        var files = await source.DatabaseFilesAsync(copy.Name);
+
+        // Mismo estado que deja un Ctrl+C durante el RESTORE: archivos en disco y ninguna base registrada.
+        SqlConnection.ClearAllPools();
+        await source.ExecuteOnMasterAsync($"EXEC sp_detach_db @dbname = N'{copy.Name}';");
+        Assert.False(await source.DatabaseExistsAsync(copy.Name));
+        Assert.All(files, f => Assert.True(source.FileExistsAsync(f).Result));
+
+        await copy.DisposeAsync();
+
+        Assert.Empty(copy.CleanupProblems);
+        foreach (var file in files)
+            Assert.False(await source.FileExistsAsync(file), $"Quedó {file}");
+    }
 }

@@ -62,16 +62,24 @@ public static class App
 
             // 3. Crear la copia. El finally garantiza que se borre aunque haya un error o se cancele.
             output.WriteLine("Creando copia de la base...");
-            var copy = await DatabaseCopy.CreateAsync(connectionString, cancellationToken);
+            // Prepare no toca el servidor: así el finally limpia también si el BACKUP se corta a la mitad.
+            var copy = DatabaseCopy.Prepare(connectionString);
             int exitCode;
             try
             {
+                await copy.CopyAsync(cancellationToken);
                 output.WriteLine($"Copia: {copy.Name}");
 
                 // 4. Simular el DELETE en la copia, con ROLLBACK.
                 var foreignKeys = await DatabaseReader.ListForeignKeysAsync(copy.ConnectionString, cancellationToken);
                 var result = await DeleteSimulator.RunAsync(copy, args[0], validation, target, foreignKeys, cancellationToken);
                 exitCode = Report(result, output);
+            }
+            catch (Exception) when (cancellationToken.IsCancellationRequested)
+            {
+                // Al cancelar a mitad del BACKUP, SQL Server lo reporta como su propio error (3204).
+                error.WriteLine("Cancelado por el usuario.");
+                exitCode = ExitError;
             }
             catch (Exception ex) when (Describe(ex) is { } message)
             {
@@ -91,6 +99,11 @@ public static class App
 
             return exitCode;
         }
+        catch (Exception) when (cancellationToken.IsCancellationRequested)
+        {
+            error.WriteLine("Cancelado por el usuario.");
+            return ExitError;
+        }
         catch (Exception ex) when (Describe(ex) is { } message)
         {
             error.WriteLine(message);
@@ -102,7 +115,7 @@ public static class App
     private static readonly HashSet<int> NetworkErrors = [-2, 2, 35, 40, 53, 10060, 10061, 11001];
 
     // Errores de BACKUP/RESTORE: sin permiso, carpeta inaccesible o sin espacio.
-    private static readonly HashSet<int> BackupErrors = [262, 3013, 3201, 3202, 3257, 3634];
+    private static readonly HashSet<int> BackupErrors = [262, 3201, 3202, 3257, 3634];
 
     /// <summary>
     /// Convierte los errores esperados en un mensaje claro en español.

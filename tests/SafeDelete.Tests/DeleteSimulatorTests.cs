@@ -144,4 +144,33 @@ public class DeleteSimulatorTests
         var copy = System.Text.RegularExpressions.Regex.Match(text, @"Copia: (SafeDelete_\w+)").Groups[1].Value;
         Assert.False(await source.DatabaseExistsAsync(copy));
     }
+
+    [SqlServerFact]
+    public async Task Cancelar_al_empezar_la_copia_lo_dice_y_limpia()
+    {
+        await using var source = await TemporarySource.CreateAsync(Schema);
+        using var cancellation = new CancellationTokenSource();
+        // Cancela en cuanto la CLI anuncia la copia: el BACKUP arranca ya cancelado o se corta.
+        var output = new CancelOnText("Creando copia", cancellation);
+        var error = new StringWriter();
+
+        var exitCode = await App.RunAsync(["DELETE FROM Medicos WHERE MedicoId = 1"], source.ConnectionString,
+            output, error, cancellation.Token);
+
+        Assert.Equal(App.ExitError, exitCode);
+        Assert.Equal("Cancelado por el usuario.", error.ToString().Trim());
+        Assert.Contains("Copia y respaldo eliminados.", output.ToString());
+        Assert.Equal(3, await source.CountAsync("Medicos"));
+    }
+
+    /// <summary>Escritor que cancela cuando aparece un texto, como si el usuario presionara Ctrl+C.</summary>
+    private sealed class CancelOnText(string text, CancellationTokenSource cancellation) : StringWriter
+    {
+        public override void WriteLine(string? value)
+        {
+            base.WriteLine(value);
+            if (value?.Contains(text) == true)
+                cancellation.Cancel();
+        }
+    }
 }
