@@ -1,0 +1,12 @@
+# SQL Server local para probar SafeDelete.
+# La clave se lee del archivo .env (no se sube a Git). Copia .env.example como .env y cámbiala.
+services:
+  sqlserver:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    container_name: safedelete-sql
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_SA_PASSWORD: ${SA_PASSWORD:?Falta SA_PASSWORD en el archivo .env}
+    ports:
+      # Solo accesible desde este equipo. Se usa 1434 para no chocar con otro SQL Server en 1433.
+      - "127.0.0.1:1434:1433"
