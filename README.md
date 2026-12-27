@@ -205,6 +205,11 @@ SafeDelete/
 - Necesita espacio en el servidor para el respaldo y la copia, y tarda más cuanto más grande es la base.
 - Si el proceso se cierra a la fuerza (`kill -9`), la copia y el respaldo pueden quedar en el servidor. Se reconocen por el prefijo `SafeDelete_`.
 
-## Qué hice yo
+## Qué aprendí con SafeDelete
 
-<!-- Escribe aquí con tus palabras: qué partes hiciste, qué aprendiste y qué te costó. -->
+Desarrollé SafeDelete como proyecto de estudio para entender cómo un `DELETE` puede afectar a varias tablas relacionadas.
+
+- Definí la idea, las reglas de seguridad y el plan de trabajo. Revisé cada diseño antes de implementarlo.
+- Estudié cómo consultar `sys.foreign_keys` y `sys.foreign_key_columns` para identificar las tablas y columnas que participan en cada relación.
+- Aprendí a recorrer las tablas dependientes con una cola y un `HashSet` para evitar repetir tablas cuando hay ciclos.
+- Probé la cancelación con Ctrl+C en una base grande. Encontré dos problemas durante el `RESTORE`. A veces aparecía un mensaje incorrecto sobre permisos y otras veces quedaban archivos en el servidor. Ambos casos quedaron cubiertos por pruebas automáticas.
