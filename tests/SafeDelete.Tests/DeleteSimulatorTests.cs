@@ -27,6 +27,12 @@ public class DeleteSimulatorTests
         var output = new StringWriter();
         var error = new StringWriter();
         var exitCode = await App.RunAsync([sql], source.ConnectionString, output, error);
+
+        // Seguridad: pase lo que pase, la copia que se creó ya no debe existir.
+        var copy = System.Text.RegularExpressions.Regex.Match(output.ToString(), @"Copia: (SafeDelete_\w+)");
+        if (copy.Success)
+            Assert.False(await source.DatabaseExistsAsync(copy.Groups[1].Value), $"Quedó la copia {copy.Groups[1].Value}");
+
         return (exitCode, output.ToString(), error.ToString());
     }
 
@@ -119,5 +125,23 @@ public class DeleteSimulatorTests
         Assert.Contains("Se aborta", error);
         Assert.DoesNotContain("Borradas", output);
         Assert.Contains("Copia y respaldo eliminados.", output);
+    }
+
+    [SqlServerFact]
+    public async Task Una_columna_que_no_existe_da_un_mensaje_claro_y_en_orden()
+    {
+        await using var source = await TemporarySource.CreateAsync(Schema);
+        // Un solo escritor para las dos salidas, para ver el orden real de los mensajes.
+        var all = new StringWriter();
+
+        var exitCode = await App.RunAsync(["DELETE FROM Medicos WHERE Nada = 1"], source.ConnectionString, all, all);
+
+        var text = all.ToString();
+        Assert.Equal(App.ExitError, exitCode);
+        Assert.Contains("la columna Nada no existe", text);
+        Assert.True(text.IndexOf("la columna Nada") < text.IndexOf("Copia y respaldo eliminados."),
+            "El error debe salir antes del aviso de limpieza.");
+        var copy = System.Text.RegularExpressions.Regex.Match(text, @"Copia: (SafeDelete_\w+)").Groups[1].Value;
+        Assert.False(await source.DatabaseExistsAsync(copy));
     }
 }
