@@ -1,0 +1,9 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/SafeDelete.Cli/SafeDelete.Cli.csproj" />
+    <Project Path="src/SafeDelete.Core/SafeDelete.Core.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/SafeDelete.Tests/SafeDelete.Tests.csproj" />
+  </Folder>
+</Solution>
